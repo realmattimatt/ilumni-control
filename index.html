@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+<!-- <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -54,6 +54,72 @@
       const payload = new Uint8Array([0x00, r, g, b, 0x00, 0xFF]);
       await controlChar.writeValue(payload);
       document.getElementById('status').textContent = `Sent RGB(${r}, ${g}, ${b})`;
+    });
+  </script>
+</body>
+</html> -->
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ilumi Instant Test</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #121212; color: #fff; text-align: center; padding: 1.5rem; max-width: 420px; margin: auto; }
+    button { width: 100%; padding: 1rem; font-size: 1rem; font-weight: 600; border-radius: 10px; border: none; background: #00a8ff; color: #fff; cursor: pointer; margin: 0.6rem 0; }
+    input[type="text"] { width: 100%; padding: 0.7rem; border-radius: 8px; border: 1px solid #333; background: #1e1e1e; color: #fff; box-sizing: border-box; font-family: monospace; font-size: 1rem; }
+    #log { background: #1e1e1e; padding: 0.8rem; border-radius: 8px; font-family: monospace; font-size: 0.85rem; text-align: left; color: #0f0; min-height: 80px; margin-top: 1rem; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h2>ilumi Instant Connect & Send</h2>
+  <label for="hexInput">Hex Packet to Send Immediately on Connect:</label>
+  <input type="text" id="hexInput" value="00 FF 00 00 00 FF">
+  <button id="goBtn">Connect & Send Immediately</button>
+  <div id="log">Ready...</div>
+
+  <script>
+    const SERVICE_UUID = 'f000f0c0-0451-4000-b000-000000000000';
+    const CHAR_UUID    = 'f000f0c1-0451-4000-b000-000000000000';
+    const logEl = document.getElementById('log');
+
+    function log(msg) {
+      logEl.textContent += '\n' + msg;
+    }
+
+    document.getElementById('goBtn').addEventListener('click', async () => {
+      logEl.textContent = 'Scanning...';
+      try {
+        const clean = document.getElementById('hexInput').value.replace(/[^0-9a-fA-F]/g, '');
+        const payload = new Uint8Array(clean.match(/.{1,2}/g).map(h => parseInt(h, 16)));
+
+        const device = await navigator.bluetooth.requestDevice({
+          filters: [{ namePrefix: 'NRDIC' }, { services: [SERVICE_UUID] }],
+          optionalServices: [SERVICE_UUID]
+        });
+
+        device.addEventListener('gattserverdisconnected', () => log('Disconnected by bulb.'));
+
+        log('Connecting...');
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        const char = await service.getCharacteristic(CHAR_UUID);
+
+        // Listen for any response/error bytes from the bulb
+        await char.startNotifications();
+        char.addEventListener('characteristicvaluechanged', (e) => {
+          const reply = Array.from(new Uint8Array(e.target.value.buffer))
+            .map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+          log('Bulb replied: ' + reply);
+        });
+
+        // Write immediately before timeout
+        await char.writeValueWithoutResponse(payload);
+        log('Sent: ' + clean.toUpperCase());
+      } catch (err) {
+        log('Error: ' + err.message);
+      }
     });
   </script>
 </body>
