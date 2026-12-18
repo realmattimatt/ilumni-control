@@ -59,7 +59,7 @@
 </body>
 </html> -->
 
-<!DOCTYPE html>
+<!-- <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -120,6 +120,215 @@
       } catch (err) {
         log('Error: ' + err.message);
       }
+    });
+  </script>
+</body>
+</html> -->
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ilumi Controller</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #121212; color: #fff; text-align: center; padding: 1.2rem; max-width: 440px; margin: auto; }
+    h2 { margin-bottom: 0.8rem; }
+    button { width: 100%; padding: 0.85rem; font-size: 1rem; font-weight: 600; border-radius: 10px; border: none; background: #00a8ff; color: #fff; cursor: pointer; margin: 0.4rem 0; }
+    button:disabled { background: #2c2c2c; color: #666; cursor: not-allowed; }
+    .row { display: flex; gap: 0.5rem; }
+    .btn-on { background: #2ecc71; }
+    .btn-off { background: #e74c3c; }
+    .btn-warn { background: #f39c12; color: #121212; }
+    .card { background: #1e1e1e; padding: 1rem; border-radius: 12px; margin-top: 0.9rem; text-align: left; }
+    label { display: block; font-size: 0.85rem; color: #bbb; margin-bottom: 0.25rem; }
+    input[type="color"] { width: 100%; height: 55px; border: none; border-radius: 8px; background: none; cursor: pointer; margin-bottom: 0.5rem; }
+    input[type="range"], input[type="text"] { width: 100%; margin-bottom: 0.6rem; padding: 0.6rem; border-radius: 8px; border: 1px solid #333; background: #121212; color: #fff; box-sizing: border-box; font-family: monospace; }
+    #log { background: #181818; border: 1px solid #2a2a2a; padding: 0.75rem; border-radius: 8px; font-family: monospace; font-size: 0.8rem; text-align: left; color: #2ecc71; height: 120px; overflow-y: auto; margin-top: 0.9rem; white-space: pre-wrap; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <h2>ilumi Smart Light</h2>
+
+  <div class="card">
+    <label for="netKey">32-Bit Network Key (Hex, saved on phone)</label>
+    <input type="text" id="netKey" maxlength="8" placeholder="8 hex digits e.g. A1B2C3D4">
+    <button id="connectBtn">1. Connect Bulb</button>
+    <button id="commissionBtn" class="btn-warn" disabled>First-Time Setup: Commission Reset Bulb</button>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button id="onBtn" class="btn-on" disabled>Turn ON</button>
+      <button id="offBtn" class="btn-off" disabled>Turn OFF</button>
+    </div>
+
+    <label for="colorPicker" style="margin-top:0.5rem;">RGB Color</label>
+    <input type="color" id="colorPicker" value="#ff4400">
+
+    <label for="whiteSlider">Dedicated White LED: <span id="whiteVal">0</span></label>
+    <input type="range" id="whiteSlider" min="0" max="255" value="0">
+
+    <label for="brightSlider">Master Brightness: <span id="brightVal">255</span></label>
+    <input type="range" id="brightSlider" min="0" max="255" value="255">
+
+    <button id="sendColorBtn" disabled>Set Color Now</button>
+  </div>
+
+  <div id="log">Ready. Tap "Connect Bulb" to begin.</div>
+
+  <script>
+    const SERVICE_UUID = 'f000f0c0-0451-4000-b000-000000000000';
+    const CHAR_UUID    = 'f000f0c1-0451-4000-b000-000000000000';
+
+    // Exact IlumiApiCmdType opcodes from IlumiApiCmdType.java
+    const CMD = {
+      SET_COLOR:          0x00, // 0
+      TURN_ON:            0x04, // 4
+      TURN_OFF:           0x05, // 5
+      SET_COLOR_SMOOTH:   0x25, // 37
+      HEARTBEAT:          0x27, // 39
+      COMMISSION_WITH_ID: 0x3A  // 58
+    };
+
+    let controlChar = null;
+    let seqNum = 0;
+
+    const logEl        = document.getElementById('log');
+    const netKeyInput  = document.getElementById('netKey');
+    const whiteSlider  = document.getElementById('whiteSlider');
+    const brightSlider = document.getElementById('brightSlider');
+    const actionBtns   = ['commissionBtn', 'onBtn', 'offBtn', 'sendColorBtn'].map(id => document.getElementById(id));
+
+    // Generate or load persistent 32-bit network key in phone's localStorage
+    let savedKey = localStorage.getItem('ilumi_network_key');
+    if (!savedKey || !/^[0-9a-fA-F]{8}$/.test(savedKey)) {
+      const rand = crypto.getRandomValues(new Uint32Array(1))[0] >>> 0;
+      savedKey = rand.toString(16).toUpperCase().padStart(8, '0');
+      localStorage.setItem('ilumi_network_key', savedKey);
+    }
+    netKeyInput.value = savedKey;
+    netKeyInput.addEventListener('change', () => {
+      const clean = netKeyInput.value.replace(/[^0-9a-fA-F]/g, '').padStart(8, '0').slice(0, 8).toUpperCase();
+      netKeyInput.value = clean;
+      localStorage.setItem('ilumi_network_key', clean);
+    });
+
+    whiteSlider.addEventListener('input', () => document.getElementById('whiteVal').textContent = whiteSlider.value);
+    brightSlider.addEventListener('input', () => document.getElementById('brightVal').textContent = brightSlider.value);
+
+    function log(msg) {
+      logEl.textContent += '\n' + msg;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function bytesToHex(uint8Arr) {
+      return Array.from(uint8Arr).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+    }
+
+    function getNetworkKeyUint32() {
+      return parseInt(netKeyInput.value, 16) >>> 0;
+    }
+
+    // Builds the 6-byte gatt_api_base header + payload (Little-Endian)
+    function buildPacket(cmdType, payloadBytes = [], overrideHeaderKey = null) {
+      const key = overrideHeaderKey !== null ? overrideHeaderKey : getNetworkKeyUint32();
+      const buf = new ArrayBuffer(6 + payloadBytes.length);
+      const view = new DataView(buf);
+      const arr = new Uint8Array(buf);
+
+      view.setUint32(0, key, true); // Bytes 0..3: network_key (uint32 LE)
+      view.setUint8(4, seqNum & 0xFF); // Byte 4: even seq_num
+      view.setUint8(5, cmdType);       // Byte 5: IlumiApiCmdType
+
+      seqNum = (seqNum + 2) & 0xFF;
+
+      for (let i = 0; i < payloadBytes.length; i++) {
+        arr[6 + i] = payloadBytes[i];
+      }
+      return arr;
+    }
+
+    async function sendPacket(packet, label = '') {
+      if (!controlChar) return;
+      try {
+        // IlumiBLEDevice uses WRITE_TYPE_DEFAULT (writeValue with response)
+        await controlChar.writeValue(packet);
+        log(`Sent ${label}: ${bytesToHex(packet)}`);
+      } catch (err) {
+        log(`Write error (${label}): ${err.message}`);
+      }
+    }
+
+    document.getElementById('connectBtn').addEventListener('click', async () => {
+      logEl.textContent = 'Scanning for ilumi / NRDIC bulbs...';
+      try {
+        const device = await navigator.bluetooth.requestDevice({
+          filters: [{ namePrefix: 'NRDIC' }, { namePrefix: 'ilumi' }, { services: [SERVICE_UUID] }],
+          optionalServices: [SERVICE_UUID]
+        });
+
+        device.addEventListener('gattserverdisconnected', () => {
+          log('Disconnected by bulb.');
+          actionBtns.forEach(b => b.disabled = true);
+        });
+
+        log('Connecting to ' + (device.name || 'bulb') + '...');
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        controlChar = await service.getCharacteristic(CHAR_UUID);
+
+        await controlChar.startNotifications();
+        controlChar.addEventListener('characteristicvaluechanged', (e) => {
+          const reply = bytesToHex(new Uint8Array(e.target.value.buffer));
+          log('Bulb replied: ' + reply);
+        });
+
+        seqNum = 0;
+        actionBtns.forEach(b => b.disabled = false);
+
+        // Send immediate heartbeat (hops = 1) so bulb recognizes active session
+        const hbPkt = buildPacket(CMD.HEARTBEAT, [0x01]);
+        await sendPacket(hbPkt, 'HEARTBEAT');
+      } catch (err) {
+        log('Connection error: ' + err.message);
+      }
+    });
+
+    // Commission a factory-reset bulb (header network_key = 0x00000000, sets new key + node_id=1 + group_id=1)
+    document.getElementById('commissionBtn').addEventListener('click', async () => {
+      const payloadBuf = new ArrayBuffer(8);
+      const view = new DataView(payloadBuf);
+      view.setUint32(0, getNetworkKeyUint32(), true); // new_network_key (uint32 LE)
+      view.setUint16(4, 1, true);                      // node_id = 1 (uint16 LE)
+      view.setUint16(6, 1, true);                      // group_id = 1 (uint16 LE)
+
+      const pkt = buildPacket(CMD.COMMISSION_WITH_ID, new Uint8Array(payloadBuf), 0x00000000);
+      await sendPacket(pkt, 'COMMISSION');
+    });
+
+    document.getElementById('onBtn').addEventListener('click', async () => {
+      // [delay_sec(uint16 LE), transit_sec(uint16 LE)]
+      const pkt = buildPacket(CMD.TURN_ON, [0x00, 0x00, 0x01, 0x00]);
+      await sendPacket(pkt, 'TURN_ON');
+    });
+
+    document.getElementById('offBtn').addEventListener('click', async () => {
+      const pkt = buildPacket(CMD.TURN_OFF, [0x00, 0x00, 0x01, 0x00]);
+      await sendPacket(pkt, 'TURN_OFF');
+    });
+
+    document.getElementById('sendColorBtn').addEventListener('click', async () => {
+      const hex = document.getElementById('colorPicker').value;
+      const r = parseInt(hex.slice(1, 3), 16);
+      const g = parseInt(hex.slice(3, 5), 16);
+      const b = parseInt(hex.slice(5, 7), 16);
+      const w = parseInt(whiteSlider.value, 10);
+      const brightness = parseInt(brightSlider.value, 10);
+
+      // gatt_ilumi_set_color_t: [R, G, B, W, Brightness, Reserved(0), ColorType(0)]
+      const pkt = buildPacket(CMD.SET_COLOR, [r, g, b, w, brightness, 0x00, 0x00]);
+      await sendPacket(pkt, 'SET_COLOR');
     });
   </script>
 </body>
