@@ -1,0 +1,24 @@
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor / IDE settings
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local notes, logs, and scratch files
+*.log
+notes.txt
+todo.txt
+*.bak
+
+# Python / Node (in case you add local testing scripts later)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+.env
