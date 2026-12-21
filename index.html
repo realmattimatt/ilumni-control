@@ -93,20 +93,19 @@
       return a;
     }
 
-      // Builds ILUMI_API_CMD_PROXY_MSG_GROUP (0x2B) with network_key stripped from innerPkt
+    // Builds ILUMI_API_CMD_PROXY_MSG_GROUP (0x2B) with full signed innerPkt intact
     function buildGroupProxyPacket(b, innerCmd, innerData) {
-      const fullInner = pkt(b, innerCmd, innerData);
-      const innerPkt = fullInner.slice(4); // Strip 4-byte network_key per removeAPINetworkKey
-      const totalDataLen = 2 + innerPkt.length;
+      const innerPkt = pkt(b, innerCmd, innerData); // Full packet WITH 4-byte network_key
+      const totalDataLen = 2 + innerPkt.length;     // 2 bytes Group ID + full innerPkt
       const proxyBuf = new ArrayBuffer(4 + totalDataLen);
       const v = new DataView(proxyBuf);
       const a = new Uint8Array(proxyBuf);
 
-      v.setUint8(0, 47);                   // service_type_ttl = 47
-      v.setUint8(1, 1);                    // addr_amount = 1 group ID
-      v.setUint16(2, totalDataLen, true);  // proxy_data_len (uint16 LE)
-      v.setUint16(4, 1, true);             // Target Group ID = 1 (uint16 LE)
-      a.set(innerPkt, 6);                  // [seq_num, cmd_type, ...data]
+      v.setUint8(0, innerPkt.length <= 17 ? 47 : 15); // service_type_ttl per IlumiPacking.java
+      v.setUint8(1, 1);                               // addr_amount = 1 group ID
+      v.setUint16(2, totalDataLen, true);             // proxy_data_len (uint16 LE)
+      v.setUint16(4, 1, true);                        // Target Group ID = 1 (uint16 LE)
+      a.set(innerPkt, 6);                             // Full inner command packet
 
       return pkt(b, CMD.PROXY_GROUP, Array.from(a));
     }
