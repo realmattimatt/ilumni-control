@@ -9,7 +9,7 @@
     button { width: 100%; padding: 0.7rem; font-size: 0.95rem; font-weight: 600; border-radius: 8px; border: none; background: #00a8ff; color: #fff; cursor: pointer; margin: 0.25rem 0; }
     button:disabled { background: #2c2c2c; color: #666; }
     .row { display: flex; gap: 0.4rem; align-items: center; }
-    .on { background: #2ecc71; } .off { background: #e74c3c; } .warn { background: #f39c12; color: #121212; } .reconn { background: #8e44ad; }
+    .on { background: #2ecc71; } .off { background: #e74c3c; } .warn { background: #f39c12; color: #121212; } .mesh { background: #8e44ad; }
     .box { background: #1e1e1e; padding: 0.75rem; border-radius: 10px; margin-bottom: 0.6rem; }
     label { font-size: 0.8rem; color: #aaa; display: block; margin-top: 0.3rem; }
     input[type="color"] { width: 100%; height: 42px; border: none; background: none; cursor: pointer; }
@@ -20,15 +20,15 @@
 <body>
   <div class="box">
     <div class="row">
-      <button id="reconnBtn" class="reconn" style="flex:2;">⚡ Reconnect Saved</button>
       <button id="connectBtn" style="flex:2;">+ Add Bulb</button>
+      <button id="meshBtn" class="mesh" style="flex:1;" disabled>Mesh On</button>
       <button id="commBtn" class="warn" style="flex:1;" disabled>Pair</button>
     </div>
     <div class="row" style="margin-top:0.3rem; font-size:0.8rem; color:#bbb;">
       <span>Key:</span>
       <input type="text" id="netKey" maxlength="8" style="width:95px; padding:0.25rem;">
       <label style="margin:0; display:flex; align-items:center; gap:0.25rem;">
-        <input type="checkbox" id="grpSync"> Mesh Relay
+        <input type="checkbox" id="grpSync" checked> Mesh Relay
       </label>
     </div>
   </div>
@@ -55,7 +55,7 @@
     const bulbs = [];
     let advSeq = 1;
     const $ = id => document.getElementById(id);
-    const btns = ['commBtn', 'onBtn', 'offBtn', 'sendBtn'].map($);
+    const btns = ['meshBtn', 'commBtn', 'onBtn', 'offBtn', 'sendBtn'].map($);
 
     let key = localStorage.getItem('ilumi_network_key');
     if (!key || !/^[0-9a-fA-F]{8}$/.test(key)) {
@@ -98,26 +98,6 @@
       return pkt(b, CMD.INJECT_ADV, Array.from(a));
     }
 
-    async function attachDevice(dev) {
-      if (bulbs.some(b => b.dev.id === dev.id && dev.gatt.connected)) return;
-      const b = { dev, char: null, seq: 0 };
-      dev.addEventListener('gattserverdisconnected', () => {
-        const idx = bulbs.indexOf(b);
-        if (idx !== -1) bulbs.splice(idx, 1);
-        btns.forEach(btn => btn.disabled = bulbs.length === 0);
-        log(`Disconnected (${bulbs.length} active)`);
-      });
-      const srv = await dev.gatt.connect();
-      const svc = await srv.getPrimaryService(SVC);
-      b.char = await svc.getCharacteristic(CHR);
-      await b.char.startNotifications();
-      b.char.addEventListener('characteristicvaluechanged', e => log('Reply: ' + hex(new Uint8Array(e.target.value.buffer))));
-      bulbs.push(b);
-      btns.forEach(btn => btn.disabled = false);
-      await b.char.writeValue(pkt(b, CMD.HB, [0x01]));
-      log(`Connected: ${dev.name || 'Bulb'} (${bulbs.length} active)`);
-    }
-
     async function sendAll(cmd, data, label) {
       const useGrp = $('grpSync').checked && bulbs.length === 1;
       for (const b of bulbs) {
@@ -126,7 +106,7 @@
           await b.char.writeValue(buildMeshBroadcastPacket(b, cmd, data)).catch(e => log('Mesh Err: ' + e.message));
         }
       }
-      log(`Sent ${label} (${bulbs.length} active)`);
+      log(`Sent ${label} (${bulbs.length} conn${useGrp ? ' + Mesh' : ''})`);
     }
 
     $('connectBtn').onclick = async () => {
@@ -135,20 +115,32 @@
           filters: [{ namePrefix: 'NRDIC' }, { namePrefix: 'ilumi' }, { services: [SVC] }],
           optionalServices: [SVC]
         });
-        await attachDevice(dev);
+        if (bulbs.some(b => b.dev.id === dev.id)) return log('Already connected.');
+        const b = { dev, char: null, seq: 0 };
+        dev.addEventListener('gattserverdisconnected', () => {
+          const idx = bulbs.indexOf(b);
+          if (idx !== -1) bulbs.splice(idx, 1);
+          btns.forEach(btn => btn.disabled = bulbs.length === 0);
+          log(`Disconnected (${bulbs.length} left)`);
+        });
+        const srv = await dev.gatt.connect();
+        const svc = await srv.getPrimaryService(SVC);
+        b.char = await svc.getCharacteristic(CHR);
+        await b.char.startNotifications();
+        b.char.addEventListener('characteristicvaluechanged', e => log('Reply: ' + hex(new Uint8Array(e.target.value.buffer))));
+        bulbs.push(b);
+        btns.forEach(btn => btn.disabled = false);
+        await b.char.writeValue(pkt(b, CMD.HB, [0x01]));
+        log(`Connected: ${dev.name || 'Bulb'} (${bulbs.length} active)`);
       } catch (e) { log('Err: ' + e.message); }
     };
 
-    $('reconnBtn').onclick = async () => {
-      if (!navigator.bluetooth.getDevices) {
-        return log('Enable chrome://flags/#enable-web-bluetooth-new-permissions-backend first, or use + Add Bulb.');
+    // One-time activation of Tree Mesh scanner on all currently connected bulbs
+    $('meshBtn').onclick = async () => {
+      for (const b of bulbs) {
+        await b.char.writeValue(pkt(b, CMD.TREE_MESH, [0x01, 0x04])).catch(e => log('Mesh Err: ' + e.message));
+        log(`Mesh enabled on ${b.dev.name || 'Bulb'}`);
       }
-      try {
-        const saved = await navigator.bluetooth.getDevices();
-        if (!saved.length) return log('No saved bulbs yet—use + Add Bulb once first.');
-        log(`Reconnecting ${saved.length} saved bulb(s)...`);
-        await Promise.all(saved.map(d => attachDevice(d).catch(e => log(`${d.name}: ${e.message}`))));
-      } catch (e) { log('Err: ' + e.message); }
     };
 
     $('commBtn').onclick = async () => {
@@ -157,9 +149,7 @@
       const buf = new ArrayBuffer(8), v = new DataView(buf);
       v.setUint32(0, keyU32(), true); v.setUint16(4, bulbs.length + 1, true); v.setUint16(6, 1, true);
       await b.char.writeValue(pkt(b, CMD.COMM, new Uint8Array(buf), 0));
-      // Also enable Tree Mesh relay mode (enable=1, max_hops=4)
-      await b.char.writeValue(pkt(b, CMD.TREE_MESH, [0x01, 0x04])).catch(() => {});
-      log(`Paired & enabled Mesh on ${b.dev.name || 'Bulb'}!`);
+      log(`Paired ${b.dev.name || 'Bulb'}!`);
     };
 
     $('onBtn').onclick = () => sendAll(CMD.ON, [0, 0, 1, 0], 'ON');
