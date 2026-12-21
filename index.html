@@ -52,7 +52,7 @@
     const SVC = 'f000f0c0-0451-4000-b000-000000000000', CHR = 'f000f0c1-0451-4000-b000-000000000000';
     // Exact opcodes from IlumiApiCmdType & IlumiDef.iLumi_adv_pkt_type
     const CMD = { COLOR: 0x00, ON: 0x04, OFF: 0x05, INJECT_ADV: 0x16, HB: 0x27, COMM: 0x3A };
-    const ADV_GROUP_ID = 0x50; // ILUMI_AD_MSG_PROXY_API_GROUP_ID (80)
+    const ADV_GROUP_ID = 0x51; // ILUMI_AD_MSG_PROXY_API_GROUP_ID (81)
     const bulbs = [];
     let advSeq = 1;
     const $ = id => document.getElementById(id);
@@ -96,7 +96,7 @@
       v.setUint16(0, 64206, true);                  // ilumi_id = 0xFACE (64206)
       v.setUint8(2, ADV_GROUP_ID);                  // msg_type = 0x50 (80: PROXY_API_GROUP_ID)
       v.setUint8(3, (advSeq++ & 0x0F) | 0x40);      // ttl_seq_num (TTL=4 hops + rolling seq)
-      v.setUint16(4, 1, true);                      // group_node_id = Group 1 (uint16 LE)
+      v.setUint16(4, 0xFFFF, true);                      // group_node_id = Group 1 (uint16 LE)
       v.setUint8(6, innerLen);                      // payload_size
       v.setUint8(7, b.seq & 0xFF);                  // inner seq_num
       v.setUint8(8, innerCmd);                      // inner cmd_type
