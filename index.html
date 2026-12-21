@@ -52,7 +52,7 @@
     const SVC = 'f000f0c0-0451-4000-b000-000000000000', CHR = 'f000f0c1-0451-4000-b000-000000000000';
     // Exact opcodes from IlumiApiCmdType & IlumiDef.iLumi_adv_pkt_type
     const CMD = { COLOR: 0x00, ON: 0x04, OFF: 0x05, INJECT_ADV: 0x16, HB: 0x27, COMM: 0x3A };
-    const ADV_GROUP_ID = 0x51; // ILUMI_AD_MSG_PROXY_API_GROUP_ID (81)
+    const ADV_NO_SRC_BROADCAST = 0x41; // 65: ILUMI_AD_MSG_PROXY_API_NO_SRC_CMD (5-byte header)
     const bulbs = [];
     let advSeq = 1;
     const $ = id => document.getElementById(id);
@@ -85,23 +85,21 @@
       return a;
     }
 
-    // Builds ILUMI_API_CMD_INJECT_ADV_PKT wrapping iLumi_adv_api_id_t for Group 1
-    function buildGroupMeshPacket(b, innerCmd, innerData) {
-      // Inner payload = [seq_num, cmd_type, ...data] (network_key stripped per removeAPINetworkKey)
+    // Builds ILUMI_API_CMD_INJECT_ADV_PKT with 5-byte header (0x41: NO_SRC_CMD network broadcast)
+    function buildMeshBroadcastPacket(b, innerCmd, innerData) {
       const innerLen = 2 + innerData.length;
-      const advBuf = new ArrayBuffer(7 + innerLen);
+      const advBuf = new ArrayBuffer(5 + innerLen);
       const v = new DataView(advBuf);
       const a = new Uint8Array(advBuf);
 
       v.setUint16(0, 64206, true);                  // ilumi_id = 0xFACE (64206)
-      v.setUint8(2, ADV_GROUP_ID);                  // msg_type = 0x50 (80: PROXY_API_GROUP_ID)
+      v.setUint8(2, ADV_NO_SRC_BROADCAST);          // msg_type = 0x41 (65: NO_SRC_CMD)
       v.setUint8(3, (advSeq++ & 0x0F) | 0x40);      // ttl_seq_num (TTL=4 hops + rolling seq)
-      v.setUint16(4, 0xFFFF, true);                      // group_node_id = Group 1 (uint16 LE)
-      v.setUint8(6, innerLen);                      // payload_size
-      v.setUint8(7, b.seq & 0xFF);                  // inner seq_num
-      v.setUint8(8, innerCmd);                      // inner cmd_type
+      v.setUint8(4, innerLen);                      // payload_size
+      v.setUint8(5, b.seq & 0xFF);                  // inner seq_num
+      v.setUint8(6, innerCmd);                      // inner cmd_type
       b.seq = (b.seq + 2) & 0xFF;
-      innerData.forEach((val, i) => a[9 + i] = val);
+      innerData.forEach((val, i) => a[7 + i] = val);
 
       return pkt(b, CMD.INJECT_ADV, Array.from(a));
     }
@@ -111,10 +109,10 @@
       for (const b of bulbs) {
         await b.char.writeValue(pkt(b, cmd, data)).catch(e => log('Err: ' + e.message));
         if (useGrp) {
-          await b.char.writeValue(buildGroupMeshPacket(b, cmd, data)).catch(e => log('Mesh Err: ' + e.message));
+          await b.char.writeValue(buildMeshBroadcastPacket(b, cmd, data)).catch(e => log('Mesh Err: ' + e.message));
         }
       }
-      log(`Sent ${label} (${bulbs.length} conn${useGrp ? ' + Group 1 Mesh' : ''})`);
+      log(`Sent ${label} (${bulbs.length} conn${useGrp ? ' + Mesh 0x41' : ''})`);
     }
 
     $('connectBtn').onclick = async () => {
