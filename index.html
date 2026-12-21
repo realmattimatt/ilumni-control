@@ -14,7 +14,7 @@
     label { font-size: 0.8rem; color: #aaa; display: block; margin-top: 0.3rem; }
     input[type="color"] { width: 100%; height: 42px; border: none; background: none; cursor: pointer; }
     input[type="range"], input[type="text"] { width: 100%; padding: 0.4rem; border-radius: 6px; border: 1px solid #333; background: #121212; color: #fff; box-sizing: border-box; font-family: monospace; }
-    #log { background: #181818; padding: 0.5rem; border-radius: 6px; font-family: monospace; font-size: 0.75rem; color: #2ecc71; height: 65px; overflow-y: auto; white-space: pre-wrap; }
+    #log { background: #181818; padding: 0.5rem; border-radius: 6px; font-family: monospace; font-size: 0.75rem; color: #2ecc71; height: 75px; overflow-y: auto; white-space: pre-wrap; }
   </style>
 </head>
 <body>
@@ -51,7 +51,9 @@
 
   <script>
     const SVC = 'f000f0c0-0451-4000-b000-000000000000', CHR = 'f000f0c1-0451-4000-b000-000000000000';
-    const CMD = { COLOR: 0x00, ON: 0x04, OFF: 0x05, INJECT_ADV: 0x16, HB: 0x27, TREE_MESH: 0x32, COMM: 0x3A };
+    // Exact opcodes from IlumiApiCmdType & IlumiPacking.java
+    const CMD = { COLOR: 0x00, ON: 0x04, OFF: 0x05, INJECT_ADV: 0x16, ADD_GRP: 0x20, HB: 0x27, TREE_MESH: 0x32, COMM: 0x3A };
+    const ADV_GROUP_ID = 0x50; // 80: ILUMI_AD_MSG_PROXY_API_GROUP_ID
     const bulbs = [];
     let advSeq = 1;
     const $ = id => document.getElementById(id);
@@ -84,17 +86,19 @@
       return a;
     }
 
-    function buildMeshBroadcastPacket(b, innerCmd, innerData) {
+    // Builds ILUMI_API_CMD_INJECT_ADV_PKT wrapping iLumi_adv_api_id_t for Group 1 (0x50)
+    function buildGroupMeshPacket(b, innerCmd, innerData) {
       const innerLen = 2 + innerData.length;
-      const advBuf = new ArrayBuffer(5 + innerLen), v = new DataView(advBuf), a = new Uint8Array(advBuf);
-      v.setUint16(0, 64206, true);
-      v.setUint8(2, 0x41);
-      v.setUint8(3, (advSeq++ & 0x0F) | 0x40);
-      v.setUint8(4, innerLen);
-      v.setUint8(5, b.seq & 0xFF);
-      v.setUint8(6, innerCmd);
+      const advBuf = new ArrayBuffer(7 + innerLen), v = new DataView(advBuf), a = new Uint8Array(advBuf);
+      v.setUint16(0, 64206, true);                  // ilumi_id = 0xFACE (64206)
+      v.setUint8(2, ADV_GROUP_ID);                  // msg_type = 0x50 (80: PROXY_API_GROUP_ID)
+      v.setUint8(3, (advSeq++ & 0x0F) | 0x40);      // ttl_seq_num (TTL=4 hops + rolling seq)
+      v.setUint16(4, 1, true);                      // group_node_id = Group 1 (uint16 LE)
+      v.setUint8(6, innerLen);                      // payload_size
+      v.setUint8(7, b.seq & 0xFF);                  // inner seq_num
+      v.setUint8(8, innerCmd);                      // inner cmd_type
       b.seq = (b.seq + 2) & 0xFF;
-      innerData.forEach((val, i) => a[7 + i] = val);
+      innerData.forEach((val, i) => a[9 + i] = val);
       return pkt(b, CMD.INJECT_ADV, Array.from(a));
     }
 
@@ -103,10 +107,10 @@
       for (const b of bulbs) {
         await b.char.writeValue(pkt(b, cmd, data)).catch(e => log('Err: ' + e.message));
         if (useGrp) {
-          await b.char.writeValue(buildMeshBroadcastPacket(b, cmd, data)).catch(e => log('Mesh Err: ' + e.message));
+          await b.char.writeValue(buildGroupMeshPacket(b, cmd, data)).catch(e => log('Mesh Err: ' + e.message));
         }
       }
-      log(`Sent ${label} (${bulbs.length} conn${useGrp ? ' + Mesh' : ''})`);
+      log(`Sent ${label} (${bulbs.length} conn${useGrp ? ' + Grp1 Flood' : ''})`);
     }
 
     $('connectBtn').onclick = async () => {
@@ -135,11 +139,16 @@
       } catch (e) { log('Err: ' + e.message); }
     };
 
-    // One-time activation of Tree Mesh scanner on all currently connected bulbs
+    // Exact 8-byte gatt_ilumi_tree_mesh_t payload + setGroupID(1) on all connected bulbs
     $('meshBtn').onclick = async () => {
       for (const b of bulbs) {
-        await b.char.writeValue(pkt(b, CMD.TREE_MESH, [0x01, 0x04])).catch(e => log('Mesh Err: ' + e.message));
-        log(`Mesh enabled on ${b.dev.name || 'Bulb'}`);
+        // 1. Explicitly join Group ID 1 (uint16 LE = [0x01, 0x00])
+        await b.char.writeValue(pkt(b, CMD.ADD_GRP, [0x01, 0x00])).catch(e => log('Grp Err: ' + e.message));
+        // 2. Enable Tree Mesh with group_flood_to_children=1 (8-byte gatt_ilumi_tree_mesh_t struct)
+        // [enable=1, max_depth=9, depth=0, bitflags=0x01 (group_flood), max_conn=4, debug=0, op=0, payload=0]
+        await b.char.writeValue(pkt(b, CMD.TREE_MESH, [0x01, 0x09, 0x00, 0x01, 0x04, 0x00, 0x00, 0x00]))
+          .catch(e => log('TreeMesh Err: ' + e.message));
+        log(`Group 1 & Tree Mesh sent to ${b.dev.name || 'Bulb'}`);
       }
     };
 
