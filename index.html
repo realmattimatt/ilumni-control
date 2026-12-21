@@ -6,30 +6,28 @@
   <title>ilumi Lights</title>
   <style>
     body { font-family: system-ui, sans-serif; background: #121212; color: #fff; padding: 0.8rem; max-width: 400px; margin: auto; }
-    button { width: 100%; padding: 0.7rem; font-size: 0.95rem; font-weight: 600; border-radius: 8px; border: none; background: #00a8ff; color: #fff; cursor: pointer; margin: 0.25rem 0; }
-    button:disabled { background: #2c2c2c; color: #666; }
+    button { width: 100%; padding: 0.72rem; font-size: 0.95rem; font-weight: 600; border-radius: 8px; border: none; background: #00a8ff; color: #fff; cursor: pointer; margin: 0.25rem 0; }
+    button:disabled { background: #2c2c2c; color: #666; cursor: not-allowed; }
     .row { display: flex; gap: 0.4rem; align-items: center; }
-    .on { background: #2ecc71; } .off { background: #e74c3c; } .warn { background: #f39c12; color: #121212; } .mesh { background: #8e44ad; }
+    .on { background: #2ecc71; } .off { background: #e74c3c; } .disc { background: #555; }
+    .preset { background: #2a2a2a; border: 1px solid #3a3a3a; font-size: 0.82rem; padding: 0.55rem 0.2rem; }
     .box { background: #1e1e1e; padding: 0.75rem; border-radius: 10px; margin-bottom: 0.6rem; }
     label { font-size: 0.8rem; color: #aaa; display: block; margin-top: 0.3rem; }
     input[type="color"] { width: 100%; height: 42px; border: none; background: none; cursor: pointer; }
     input[type="range"], input[type="text"] { width: 100%; padding: 0.4rem; border-radius: 6px; border: 1px solid #333; background: #121212; color: #fff; box-sizing: border-box; font-family: monospace; }
-    #log { background: #181818; padding: 0.5rem; border-radius: 6px; font-family: monospace; font-size: 0.75rem; color: #2ecc71; height: 75px; overflow-y: auto; white-space: pre-wrap; }
+    #log { background: #181818; padding: 0.5rem; border-radius: 6px; font-family: monospace; font-size: 0.75rem; color: #2ecc71; height: 60px; overflow-y: auto; white-space: pre-wrap; }
   </style>
 </head>
 <body>
   <div class="box">
     <div class="row">
       <button id="connectBtn" style="flex:2;">+ Add Bulb</button>
-      <button id="meshBtn" class="mesh" style="flex:1;" disabled>Mesh On</button>
-      <button id="commBtn" class="warn" style="flex:1;" disabled>Pair</button>
+      <button id="discBtn" class="disc" style="flex:1;" disabled>Disconnect</button>
     </div>
     <div class="row" style="margin-top:0.3rem; font-size:0.8rem; color:#bbb;">
       <span>Key:</span>
       <input type="text" id="netKey" maxlength="8" style="width:95px; padding:0.25rem;">
-      <label style="margin:0; display:flex; align-items:center; gap:0.25rem;">
-        <input type="checkbox" id="grpSync" checked> Mesh Relay
-      </label>
+      <span id="countBadge" style="margin-left:auto; color:#2ecc71; font-weight:600;">0 connected</span>
     </div>
   </div>
 
@@ -38,7 +36,15 @@
       <button id="onBtn" class="on" disabled>ON</button>
       <button id="offBtn" class="off" disabled>OFF</button>
     </div>
-    <input type="color" id="color" value="#ff4400">
+
+    <div class="row" style="margin-top:0.25rem;">
+      <button class="preset" id="pWarm" disabled>Warm</button>
+      <button class="preset" id="pDay" disabled>Daylight</button>
+      <button class="preset" id="pNight" disabled>Nightlight</button>
+      <button class="preset" id="pRed" disabled>Red</button>
+    </div>
+
+    <input type="color" id="color" value="#ff4400" style="margin-top:0.35rem;">
     <label>White: <span id="wVal">0</span> | Brightness: <span id="bVal">255</span></label>
     <div class="row">
       <input type="range" id="white" min="0" max="255" value="0">
@@ -47,31 +53,25 @@
     <button id="sendBtn" disabled>Set Color</button>
   </div>
 
-  <div id="log">Ready.</div>
+  <div id="log">Ready. Tap "+ Add Bulb" for each light.</div>
 
   <script>
     const SVC = 'f000f0c0-0451-4000-b000-000000000000', CHR = 'f000f0c1-0451-4000-b000-000000000000';
-    // Exact enum indices from IlumiApiCmdType.java
-    const CMD = {
-      COLOR:       0x00, // 0:  ILUMI_API_CMD_SET_COLOR
-      ON:          0x04, // 4:  ILUMI_API_CMD_TURN_ON
-      OFF:         0x05, // 5:  ILUMI_API_CMD_TURN_OFF
-      ADD_GRP:     0x17, // 23: ILUMI_API_CMD_ADD_GROUP_ID
-      HB:          0x27, // 39: ILUMI_API_CMD_HEARTBEAT
-      TREE_MESH:   0x29, // 41: ILUMI_API_CMD_TREE_MESH
-      PROXY_GROUP: 0x2B, // 43: ILUMI_API_CMD_PROXY_MSG_GROUP
-      COMM:        0x3A  // 58: ILUMI_API_CMD_COMMISSION_WITH_ID
-    };
+    const CMD = { COLOR: 0x00, ON: 0x04, OFF: 0x05, HB: 0x27 };
     const bulbs = [];
     const $ = id => document.getElementById(id);
-    const btns = ['meshBtn', 'commBtn', 'onBtn', 'offBtn', 'sendBtn'].map($);
+    const btns = ['discBtn', 'onBtn', 'offBtn', 'sendBtn', 'pWarm', 'pDay', 'pNight', 'pRed'].map($);
 
-    let key = localStorage.getItem('ilumi_network_key');
-    if (!key || !/^[0-9a-fA-F]{8}$/.test(key)) {
-      key = (crypto.getRandomValues(new Uint32Array(1))[0] >>> 0).toString(16).toUpperCase().padStart(8, '0');
-      localStorage.setItem('ilumi_network_key', key);
-    }
+    // Check URL (?key=EC96D6DE) first, then localStorage, then default EC96D6DE
+    const urlKey = new URLSearchParams(window.location.search).get('key');
+    let key = (urlKey && /^[0-9a-fA-F]{8}$/.test(urlKey))
+      ? urlKey.toUpperCase()
+      : localStorage.getItem('ilumi_network_key');
+
+    if (!key || !/^[0-9a-fA-F]{8}$/.test(key)) key = 'EC96D6DE';
+    localStorage.setItem('ilumi_network_key', key);
     $('netKey').value = key;
+
     $('netKey').onchange = () => {
       $('netKey').value = $('netKey').value.replace(/[^0-9a-fA-F]/g, '').padStart(8, '0').slice(0, 8).toUpperCase();
       localStorage.setItem('ilumi_network_key', $('netKey').value);
@@ -81,44 +81,34 @@
     $('bright').oninput = () => $('bVal').textContent = $('bright').value;
 
     const log = m => { $('log').textContent += '\n' + m; $('log').scrollTop = 9999; };
-    const hex = a => Array.from(a).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
     const keyU32 = () => parseInt($('netKey').value, 16) >>> 0;
 
-    function pkt(b, cmd, data = [], overrideKey = null) {
+    function updateUI() {
+      $('countBadge').textContent = `${bulbs.length} connected`;
+      btns.forEach(btn => btn.disabled = bulbs.length === 0);
+    }
+
+    function pkt(b, cmd, data = []) {
       const buf = new ArrayBuffer(6 + data.length), v = new DataView(buf), a = new Uint8Array(buf);
-      v.setUint32(0, overrideKey !== null ? overrideKey : keyU32(), true);
+      v.setUint32(0, keyU32(), true);
       v.setUint8(4, b.seq & 0xFF); v.setUint8(5, cmd);
       b.seq = (b.seq + 2) & 0xFF;
       data.forEach((val, i) => a[6 + i] = val);
       return a;
     }
 
-    // Builds ILUMI_API_CMD_PROXY_MSG_GROUP (0x2B) with full signed innerPkt intact
-    function buildGroupProxyPacket(b, innerCmd, innerData) {
-      const innerPkt = pkt(b, innerCmd, innerData); // Full packet WITH 4-byte network_key
-      const totalDataLen = 2 + innerPkt.length;     // 2 bytes Group ID + full innerPkt
-      const proxyBuf = new ArrayBuffer(4 + totalDataLen);
-      const v = new DataView(proxyBuf);
-      const a = new Uint8Array(proxyBuf);
-
-      v.setUint8(0, innerPkt.length <= 17 ? 47 : 15); // service_type_ttl per IlumiPacking.java
-      v.setUint8(1, 1);                               // addr_amount = 1 group ID
-      v.setUint16(2, totalDataLen, true);             // proxy_data_len (uint16 LE)
-      v.setUint16(4, 1, true);                        // Target Group ID = 1 (uint16 LE)
-      a.set(innerPkt, 6);                             // Full inner command packet
-
-      return pkt(b, CMD.PROXY_GROUP, Array.from(a));
-    }
-
     async function sendAll(cmd, data, label) {
-      const useGrp = $('grpSync').checked && bulbs.length === 1;
       for (const b of bulbs) {
         await b.char.writeValue(pkt(b, cmd, data)).catch(e => log('Err: ' + e.message));
-        if (useGrp) {
-          await b.char.writeValue(buildGroupProxyPacket(b, cmd, data)).catch(e => log('Proxy Err: ' + e.message));
-        }
       }
-      log(`Sent ${label} (${bulbs.length} conn${useGrp ? ' + Grp1 Proxy' : ''})`);
+      log(`Sent ${label} to ${bulbs.length} bulb(s)`);
+    }
+
+    function applyPreset(r, g, bVal, w, bright, name) {
+      $('color').value = '#' + [r, g, bVal].map(x => x.toString(16).padStart(2, '0')).join('');
+      $('white').value = w; $('wVal').textContent = w;
+      $('bright').value = bright; $('bVal').textContent = bright;
+      sendAll(CMD.COLOR, [r, g, bVal, w, bright, 0, 0], name);
     }
 
     $('connectBtn').onclick = async () => {
@@ -132,38 +122,22 @@
         dev.addEventListener('gattserverdisconnected', () => {
           const idx = bulbs.indexOf(b);
           if (idx !== -1) bulbs.splice(idx, 1);
-          btns.forEach(btn => btn.disabled = bulbs.length === 0);
+          updateUI();
           log(`Disconnected (${bulbs.length} left)`);
         });
         const srv = await dev.gatt.connect();
         const svc = await srv.getPrimaryService(SVC);
         b.char = await svc.getCharacteristic(CHR);
         await b.char.startNotifications();
-        b.char.addEventListener('characteristicvaluechanged', e => log('Reply: ' + hex(new Uint8Array(e.target.value.buffer))));
         bulbs.push(b);
-        btns.forEach(btn => btn.disabled = false);
+        updateUI();
         await b.char.writeValue(pkt(b, CMD.HB, [0x01]));
-        log(`Connected: ${dev.name || 'Bulb'} (${bulbs.length} active)`);
+        log(`Connected: ${dev.name || 'Bulb'}`);
       } catch (e) { log('Err: ' + e.message); }
     };
 
-    // One-time setup: adds Group ID 1 (0x17) and enables Tree Mesh (0x29) on connected bulbs
-    $('meshBtn').onclick = async () => {
-      for (const b of bulbs) {
-        await b.char.writeValue(pkt(b, CMD.ADD_GRP, [0x01, 0x00])).catch(e => log('Grp Err: ' + e.message));
-        await b.char.writeValue(pkt(b, CMD.TREE_MESH, [0x01, 0x09, 0x00, 0x01, 0x04, 0x00, 0x00, 0x00]))
-          .catch(e => log('Mesh Err: ' + e.message));
-        log(`Group 1 (0x17) & Mesh (0x29) sent to ${b.dev.name || 'Bulb'}`);
-      }
-    };
-
-    $('commBtn').onclick = async () => {
-      const b = bulbs[bulbs.length - 1];
-      if (!b) return;
-      const buf = new ArrayBuffer(8), v = new DataView(buf);
-      v.setUint32(0, keyU32(), true); v.setUint16(4, bulbs.length + 1, true); v.setUint16(6, 1, true);
-      await b.char.writeValue(pkt(b, CMD.COMM, new Uint8Array(buf), 0));
-      log(`Paired ${b.dev.name || 'Bulb'}!`);
+    $('discBtn').onclick = () => {
+      bulbs.forEach(b => { if (b.dev.gatt.connected) b.dev.gatt.disconnect(); });
     };
 
     $('onBtn').onclick = () => sendAll(CMD.ON, [0, 0, 1, 0], 'ON');
@@ -175,6 +149,11 @@
         +$('white').value, +$('bright').value, 0, 0
       ], 'COLOR');
     };
+
+    $('pWarm').onclick  = () => applyPreset(255, 140, 40, 200, 255, 'Warm White');
+    $('pDay').onclick   = () => applyPreset(200, 220, 255, 255, 255, 'Daylight');
+    $('pNight').onclick = () => applyPreset(255, 60, 0, 0, 40, 'Nightlight');
+    $('pRed').onclick   = () => applyPreset(255, 0, 0, 0, 255, 'Red');
   </script>
 </body>
 </html>
